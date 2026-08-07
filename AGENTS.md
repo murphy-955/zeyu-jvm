@@ -6,11 +6,13 @@
 
 **zeyu-jvm** 是 [OpenJDK jdk25u](https://github.com/openjdk/jdk25u)（JDK 25 Updates 代码线，当前版本 25.0.4）的 fork，用作福州大学（FZU）毕业设计项目：
 
-> **虚拟线程调度器与 io_uring CQ 集成** —— 将 io_uring 完成队列（CQ）接入 VirtualThread 的 park/unpark 基础设施，让文件 I/O 与 Socket I/O 共享同一套调度机制，消除文件 I/O 导致的**补偿载体线程膨胀（compensated carrier explosion）**。
+> **让 FileChannel 支持虚拟线程 unmount/park（像 NioSocketImpl 那样）** —— 将 io_uring 完成队列（CQ）接入 VirtualThread 的 park/unpark 基础设施，让文件 I/O 与 Socket I/O 共享同一套调度机制，消除文件 I/O 导致的 **carrier 饥饿（carrier starvation）**。范围为 Linux io_uring 实现 + 其他平台透明回退。
+>
+> **关键背景（问题定义根基）**：上游 JDK-8329593（since JDK 23）移除了 buffered 文件 I/O 的 ForkJoinPool 补偿（`FileChannelImpl` 中 read/write 为 `Blocker.begin(direct)`/`Blocker.begin(sync || direct)`，仅 O_DIRECT/O_SYNC 通道仍补偿）。因此 JDK 25 上 buffered 文件 I/O 是 **carrier 硬阻塞在 pread/pwrite 且不补偿**，虚拟线程文件 I/O 并发度被钉死在核数。Phase 0 实测基线（4 核/48GB 数据集）：冷缓存 6561 ops/s、P50 0.51ms、P99 2.06ms、carrier 恒=4；对照 256VT=7785 / 10000VT=7892 / 256platform=9529 ops/s——吞吐被 carrier 数钉死（饥饿铁证），但本机 SATA SSD QD 上限仅 ~9.5k IOPS，评估需考虑 NVMe/云存储或 dm-delay 可控存储。旧的"补偿载体膨胀"前提（JDK 21/22 行为）已作废。
 
-**核心设计文档**：`docs/PLAN.md`（完整设计与实施计划，分 Phase 0–6，含验收标准）。任何涉及本课题的改动都应先对照该文档确认所处阶段与已确定的技术决策（如 per-carrier ring、eventfd + 复用现有 Poller、裸 syscall 不依赖 liburing）。
+**核心设计文档**：`docs/PLAN.md`（完整设计与实施计划，分 Phase 0–6，含验收标准）。任何涉及本课题的改动都应先对照该文档确认所处阶段与已确定的技术决策（如 per-carrier ring、eventfd + 复用现有 Poller、裸 syscall 不依赖 liburing、Linux-only + 透明回退）。
 
-**当前状态**：仓库刚完成克隆，`dev` 分支与 `master`（= 上游 jdk25u）尚无差异，课题代码尚未开始实现。仓库中没有 `pyproject.toml` / `package.json` / `Cargo.toml` 等文件——这是 OpenJDK 源码树，构建系统为 **autoconf + GNU Make**。
+**当前状态**：Phase 0 进行中。编译环境未配好（`build/linux-x86_64-server-release` 不完整，无 `java` 可执行文件）；基线 benchmark 已实现于 `benchmark/phase0/`（数据集 `/tmp/fc-bench-dataset` 跨运行复用），初步基线数据已测得（见上方背景，待重跑干净数据存档）。课题代码尚未开始实现。仓库中没有 `pyproject.toml` / `package.json` / `Cargo.toml` 等文件——这是 OpenJDK 源码树，构建系统为 **autoconf + GNU Make**。
 
 ### Git 分支与远程
 
@@ -37,7 +39,7 @@
 
 ### 与本课题直接相关的关键文件
 
-- `src/java.base/share/classes/sun/nio/ch/FileChannelImpl.java` — 文件 I/O 入口，现有路径走 `Blocker.begin()/end()`（共 12 处），需增加 io_uring 分支。
+- `src/java.base/share/classes/sun/nio/ch/FileChannelImpl.java` — 文件 I/O 入口。read/write 路径为 `Blocker.begin(direct)` / `Blocker.begin(sync || direct)`（buffered I/O 自 JDK 23 起**不补偿**，JDK-8329593）；`force()`/`lock()` 仍无条件补偿。需在 read/write 处增加 io_uring 分支。
 - `src/java.base/share/classes/sun/nio/ch/Poller.java` — socket I/O 的 park/unpark 范式（`LockSupport.park()/unpark()`），io_uring 方案复用此模式。
 - 计划新增：`src/java.base/linux/classes/sun/nio/ch/IoUring.java`（Linux 专用，注意放 linux 平台目录）、`src/java.base/unix/native/libnio/ch/IoUring.c`（裸 syscall，非 Linux 平台需 stub/条件编译保证构建不挂）。
 - 构建接入点：`make/modules/java.base/Lib.gmk`（libnio 的 native 源码组织方式，改动前需验证 glob 规则）。
@@ -73,7 +75,7 @@ make jdk             # 只重编 JDK 类库
 - HotSpot C++：遵循 `doc/hotspot-style.md`；`.editorconfig` 规定 `src/hotspot/**.{cpp,hpp,h}` 使用 **2 空格缩进**。
 - 全仓库（.cpp/.hpp/.c/.h/.java/.md/.gmk 等）：去除行尾空白（jcheck whitespace 检查强制）；Makefile/.gmk 允许 tab。
 - 所有源文件必须带 Oracle GPL v2 + Classpath 例外版权头（jcheck copyright 检查），改动既有文件时**不要删除或改动版权头**，按惯例更新年份。
-- Java 层改动须保持现有 NIO 语义零退化：平台线程路径（`Blocker.begin()` 阻塞路径）必须完全不受影响。
+- Java 层改动须保持现有 NIO 语义零退化：平台线程路径（无补偿硬阻塞路径 / O_DIRECT 补偿路径）必须完全不受影响。
 
 ### 提交规范（见 PLAN.md §6.3 与 .jcheck/conf）
 
@@ -95,7 +97,7 @@ OpenJDK 测试体系：
 课题特定的验收要求（PLAN.md）：
 
 - **`test/jdk/java/nio/channels/FileChannel/` 全部 jtreg 必须通过**，从 Phase 2 起每个 Phase 滚动执行；使用 fastdebug 构建以利用 assert 早期发现 race。
-- 基线 benchmark：`FileChannelCompensationBenchmark.java`（10000 虚拟线程并发文件读，JFR 采集补偿载体线程数、吞吐、P50/P99）；验收标准为补偿载体线程数降为 0。
+- 基线 benchmark：`benchmark/phase0/FileChannelCompensationBenchmark.java`（10000 虚拟线程并发文件读；数据集 64×768MB=48GB ≫ 31GB 内存，固定目录 `/tmp/fc-bench-dataset` 跨运行复用）；**验收标准：io_uring 路径下 carrier 数 ≈ 核数不随并发增长（回归保护），吞吐/P99 相比基线数量级改善（达到磁盘真实 IOPS 量级）**——旧标准"补偿载体数降为 0"已作废（JDK 25 基线本就不补偿）。
 - 中断 / 异步 close / 短读写语义需与现有 FileChannel 行为对照测试。
 - 非 Linux 平台构建不得破坏（macOS/Windows 配置需能编译通过）。
 

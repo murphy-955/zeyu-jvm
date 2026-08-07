@@ -1,18 +1,22 @@
 # 虚拟线程调度器与 io_uring CQ 集成 — 完整设计与实施计划
 
 > 基于 OpenJDK 25u 代码线（本仓库 `dev` 分支）。
-> 本文档为修订版计划：修正了"文件 I/O 触发 pinning"的认知偏差、砍掉冗余的 CarrierThread 状态机重构、确定 eventfd + 现有 Poller 的技术路线。
+> 本文档为修订版计划，历次修订要点：
+> 1. 修正了"文件 I/O 触发 pinning"的认知偏差、砍掉冗余的 CarrierThread 状态机重构、确定 eventfd + 现有 Poller 的技术路线；
+> 2. **根据 JDK-8329593（since JDK 23）重写问题定义**：buffered 文件 I/O 已无补偿机制，课题目标从"消除补偿载体膨胀"修正为"**让 FileChannel 支持 unmount/park（像 NioSocketImpl 那样），消除 carrier 饥饿**"。范围为 Linux io_uring 实现 + 其他平台透明回退（不做跨平台异步抽象）。
 
 ## 0. 设计目标与核心思路
 
-**目标**：将 io_uring 的完成队列（CQ）直接接入 VirtualThread 的 park/unpark 基础设施，让文件 I/O 与 Socket I/O 共享同一套调度机制，消除文件 I/O 导致的**补偿载体线程膨胀（compensated carrier explosion）**。
+**目标**：让 `FileChannel` 的阻塞读写像 Socket I/O（`NioSocketImpl`）一样支持虚拟线程 **unmount/park**——将 io_uring 的完成队列（CQ）接入 VirtualThread 的 park/unpark 基础设施，让文件 I/O 与 Socket I/O 共享同一套调度机制，消除文件 I/O 导致的 **carrier 饥饿（carrier starvation）**：N 个虚拟线程并发文件 I/O 时，I/O 并发度与吞吐不再被钉死在 CPU 核数上。
 
 **核心事实（已对照源码核实）**：
 
-1. 虚拟线程执行 `FileChannelImpl.read/write` 时走 `Blocker.begin()/end()`（FileChannelImpl.java 中 12 处），carrier **不会 pin**，而是 ForkJoinPool 创建补偿载体线程。`jdk.VirtualThreadPinned` 与本课题无关（它只在 synchronized / native 帧内 park 时触发）。本课题要消除的是补偿，不是 pinning。
+1. ~~虚拟线程执行 `FileChannelImpl.read/write` 时走 `Blocker.begin()/end()`，ForkJoinPool 创建补偿载体线程~~ **已过时（本课题问题定义的根基，务必理解）**：上游 **JDK-8329593**（fixVersion 23，"Drop adjustments to target parallelism when virtual threads do I/O on files opened for buffered I/O"）移除了 buffered 文件 I/O 的补偿——JDK 25 源码实证：`FileChannelImpl` 中 read/write 处为 `Blocker.begin(direct)` / `Blocker.begin(sync || direct)`（FileChannelImpl.java:249/302/353/405/1196/1259），仅 O_DIRECT / O_SYNC 通道仍补偿；`begin(false)` 直接返回不尝试补偿。因此 JDK 25 上 buffered 文件 I/O 的行为是：**carrier 硬阻塞在 pread/pwrite syscall 上，且不再补偿** → 虚拟线程文件 I/O 并发度被钉死在核数，即 **carrier 饥饿**。仍在补偿的仅剩：O_DIRECT 读写、O_SYNC 写、`force()`（implForce:618）、`lock()`（FileLock:1691）。`jdk.VirtualThreadPinned` 与本课题无关（它只在 synchronized / native 帧内 park 时触发）。
+   - **Phase 0 实测基线**（4 核 / 31GB 内存 / 48GB 数据集 / 10000 虚拟线程随机读，benchmark/phase0）：**carrier 数全程恒为 4，冷缓存 30s 吞吐 6561 ops/s、P50 0.51ms、P99 2.06ms**。同缓存条件对照：256 VT = 7785 ops/s，10000 VT = 7892 ops/s（线程数 ×40 吞吐 +1.4%，**饥饿铁证**）；256 平台线程 = 9529 ops/s 但 P99 暴涨至 350ms（本机 SATA SSD QD 扩展性弱，上限 ~9.5k IOPS）。
+   - **硬件限制（threats to validity）**：饥饿危害 ∝ 存储设备 QD 扩展性。本机 SATA SSD 是最不利环境（改善空间 ~20%）；真正场景是 NVMe（QD32 可达数十万 IOPS）与云块存储（EBS/ESSD，QD 扩展近线性）。本机可用 dm-delay 给 loop 设备注入固定延迟，构造"高延迟 + QD 线性扩展"的可控存储做 motivation 实验。
 2. `sun.nio.ch.Poller`（Poller.java:197/236）已经使用 **public API** `LockSupport.park()` / `LockSupport.unpark(Thread)` 实现 socket I/O 的"注册 fd → park → Poller 线程唤醒后 unpark"链路。io_uring 方案直接复用此模式，**不存在 unpark 可见性问题**，不需要触碰 `VirtualThread` 的 package-private 方法。
 3. LockSupport 的 permit 语义天然处理"unpark 先于 park"的竞态（permit 保留，下次 park 立即返回）。
-4. 一旦 read 提交 io_uring 后走 `LockSupport.park()`，虚拟线程走**正常 unmount 路径**，carrier 立即释放，**不经过 `beginBlocking()`，不触发任何补偿逻辑**。因此无需修改 CarrierThread 状态机与 ForkJoinPool 补偿逻辑（原 Phase 3 降级为验证性工作）。
+4. 一旦 read 提交 io_uring 后走 `LockSupport.park()`，虚拟线程走**正常 unmount 路径**，carrier 立即释放去执行其他虚拟线程——取代现状的"carrier 硬阻塞在 syscall"。该路径**不经过 `beginBlocking()`，天然与补偿机制无关**，因此无需修改 CarrierThread 状态机与 ForkJoinPool 补偿逻辑（原 Phase 3 降级为验证性工作）。
 
 **技术路线（已确定）**：
 
@@ -22,7 +26,7 @@ VirtualThread: FileChannelImpl.read
     → 注册 pending op（opId → Thread 引用 + buffer 引用，保证 GC 可达）
     → 构造 SQE（IORING_OP_READ/READV/WRITE/WRITEV）提交到 per-carrier ring
     → park 前再检查一次 CQ/pending 结果（快速路径）
-    → LockSupport.park()  ← carrier 正常 unmount，零补偿
+    → LockSupport.park()  ← carrier 正常 unmount，立即释放（对比现状：硬阻塞在 pread）
 
 Poller 线程（现有 EPollPoller 基础设施）:
     → io_uring 通过 IORING_REGISTER_EVENTFD 绑定 eventfd
@@ -34,22 +38,25 @@ Poller 线程（现有 EPollPoller 基础设施）:
 
 ## Phase 0：环境准备与基线（第 1–3 周）
 
-### 0.1 编译环境
+### 0.1 编译环境(已完成)
 - [ ] 基于本仓库（25u 代码线，`dev` 分支），无需重新 clone；master 可作为对照
 - [ ] 安装编译依赖，确认 GCC ≥ 12、Linux 内核 ≥ 5.10（建议 ≥ 6.1）
 - [ ] 执行 `bash configure --with-debug-level=fastdebug` 并编译出 `java` 可执行文件
 - [ ] 验证：`java -version` 输出为刚编译的 JDK 25-fastdebug
 
-### 0.2 建立基线 Benchmark
-- [ ] 编写 `FileChannelCompensationBenchmark.java`：10000 个虚拟线程并发文件读取
+### 0.2 建立基线 Benchmark（现象已修正：carrier 饥饿，非补偿膨胀）
+- [ ] 编写 `FileChannelCompensationBenchmark.java`（已实现于 `benchmark/phase0/`，类名保留）：10000 个虚拟线程并发文件读取
   - 注意 fd 上限（`ulimit -n` 调大，或减少并发文件数）
-  - **必须固定缓存条件**：`O_DIRECT` 或 `drop_caches`，数据集大小与内存关系写入实验记录，保证可复现
-- [ ] JFR 采集指标（已修正）：
-  - **补偿载体线程峰值/增长曲线**（`jdk.JavaThreadStatistics` + `ForkJoinPool.getPoolSize()` 轮询）← 核心指标
-  - 吞吐量、延迟分布（P50/P99，补偿线程频繁创建销毁会拉高尾延迟）
+  - **必须固定缓存条件**：`drop_caches`，数据集必须 ≫ 物理内存（当前 64 × 768MB = 48GB > 31GB 内存），写入实验记录，保证可复现
+  - 数据集固定目录 `/tmp/fc-bench-dataset` 跨运行复用（已实现）；注意压测前避免刚写完大数据集的后台 writeback 污染读性能
+- [ ] 采集指标（已按饥饿现象修正）：
+  - **carrier 数时间序列**（名称匹配 `ForkJoinPool-1-worker-` 的平台线程数轮询）——基线预期恒 ≈ 核数；**吞吐量与 P50/P99 延迟 ← 核心指标**（饥饿的直接体现）
   - `jdk.VirtualThreadPinned` 采集但预期为 0（仅作对照）
-- [ ] **Socket 对照组**：同等并发下 socket I/O（走 Poller，零补偿）vs 文件 I/O（有补偿）——作为论文 motivation 图
-- [ ] 记录基线：补偿线程峰值、吞吐、P99 延迟、CPU 利用率
+- [ ] **Socket 对照组**：同等并发下 socket I/O（走 Poller，unmount/park）vs 文件 I/O（carrier 硬阻塞）——作为论文 motivation 图
+- [ ] **O_DIRECT 对照组**（可选，验证测量方法学）：以 `ExtendedOpenOption.DIRECT` 打开文件跑同一 benchmark，应能复现补偿膨胀（JDK 25 保留该路径），证明"两种失败模式"并存
+- [ ] 记录基线：吞吐、P50/P99 延迟、carrier 数曲线、CPU 利用率
+- [ ] **平台线程对照组**（已实现：benchmark 第 5 参数 `platform`）：同条件 256 VT vs 256 platform vs 10000 VT——证明吞吐被 carrier 数钉死，并测量磁盘 QD 上限。本机已测：7785 / 9529 / 7892 ops/s
+- [ ] **dm-delay 可控存储**（可选，强化 motivation）：loop 设备 + dm-delay 注入固定延迟，展示 QD 线性扩展设备上虚拟线程吞吐封顶的危害
 
 ### 0.3 io_uring 环境验证
 - [ ] 安装 liburing 开发头文件（仅用于参考，最终走裸 syscall）
@@ -85,6 +92,7 @@ Poller 线程（现有 EPollPoller 基础设施）:
 - [ ] 区分两类 read 语义：
   - `read(dst, position)`（positional）→ `IORING_OP_READ` + offset，等价 pread，天然避免共享文件指针竞态
   - `read(dst)`（维护 channel position）→ 需单独处理 fd 偏移语义（offset = -1 使用当前文件位置），计划中单列任务
+- [ ] 注意：被替换的 buffered 路径现状是**无补偿硬阻塞**（`Blocker.begin(direct)` 对非 direct 通道为 no-op，见 §0 事实 1）；O_DIRECT / O_SYNC 通道仍依赖补偿，io_uring 路径同样可覆盖
 - [ ] 短读/短写：io_uring 可能返回部分字节，Java 层必须有循环补齐逻辑，与现有 `readInternal` 循环语义对齐
 
 ### 1.3 ring 粒度决策（已确定：per-carrier ring）
@@ -145,8 +153,10 @@ return unwrap(result);
 - [ ] **超时**：`IORING_OP_LINK_TIMEOUT`（如需要）
 
 ### 2.4 验收标准
-- [ ] Phase 0 Benchmark 复测：**补偿载体线程数降为 0**（pool size 恒等于 CPU 核数）
-- [ ] 吞吐相比基线提升或不下降；P99 延迟改善
+- [ ] Phase 0 Benchmark 复测（与基线同条件）：
+  - **carrier 数全程 ≈ 核数，不随并发增长**（基线已如此，属回归保护项）
+  - **吞吐 / P99 延迟相比基线数量级改善**（41 ops/s → 磁盘真实随机 IOPS 量级）← 核心验收指标
+  - JFR `jdk.VirtualThreadStart/End` + park 事件证明虚拟线程在 read 处 unmount/park
 - [ ] 中断/close 语义测试通过（对照现有 FileChannel 行为）
 
 ---
@@ -155,10 +165,10 @@ return unwrap(result);
 
 **结论先行**：park/unpark 路径不经过 `beginBlocking()`，不需要改 CarrierThread 状态机或 ForkJoinPool 补偿逻辑。本 Phase 只做验证：
 
-- [ ] JFR/日志证明：io_uring 路径下 `beginCompensatedBlock` 零调用
-- [ ] carrier 数恒等于 `Runtime.availableProcessors()`
+- [ ] JFR/日志证明：io_uring 路径下虚拟线程在 read 处 **park**（而非 carrier 硬阻塞在 pread），`beginCompensatedBlock` 零调用
+- [ ] carrier 数恒等于 `Runtime.availableProcessors()`，且不随并发规模增长
 - [ ] 压力测试：100K 虚拟线程并发文件 I/O，无死锁、无泄漏、无重复 mount/unmount
-- [ ] 论文素材：将 "don't preempt when attempting to compensate" 作为"为什么不需要动调度器"的论证（FJPool 内部已处理的既有机制）
+- [ ] 论文素材：将 JDK-8329593（buffered I/O 去补偿）作为 motivation 核心论据——上游为小读写 overhead 放弃补偿，制造了 carrier 饥饿痛点，本课题用 io_uring 根治
 
 ---
 
