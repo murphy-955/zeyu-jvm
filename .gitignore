@@ -24,3 +24,4 @@ NashornProfile.txt
 /.lldbinit
 **/core.[0-9]*
 AGENTS.md
+/benchmark/phase0
