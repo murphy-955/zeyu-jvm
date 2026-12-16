@@ -1,6 +1,6 @@
 #!/bin/bash
 
-JDK="/home/zeyuli/zeyuli-job/fzu/design/zeyu-jvm/build/linux-x86_64-server-release/images/jdk"
+JDK="build/linux-x86_64-server-release/jdk"
 
 # 1. 调大 fd 上限
 ulimit -n 65536

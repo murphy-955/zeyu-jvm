@@ -76,7 +76,8 @@ public class FileChannelCompensationBenchmark {
         }
 
         // ---- 准备数据集（固定目录，跨运行复用，只生成一次） ----
-        Path dir = Path.of("/tmp/fc-bench-dataset");
+        Path dir = Path.of(System.getenv().getOrDefault(
+                "FC_BENCH_DATASET_DIR", "/tmp/fc-bench-dataset"));
         Files.createDirectories(dir);
         List<Path> files = new ArrayList<>(fileCount);
         for (int i = 0; i < fileCount; i++) {
@@ -142,7 +143,7 @@ public class FileChannelCompensationBenchmark {
             }
         }
 
-        // ---- 数据集保留在 /tmp/fc-bench-dataset 供后续运行复用；不需要时可手动 rm -rf ----
+        // ---- 数据集保留在所选目录供后续运行复用；不需要时可手动删除 ----
     }
 
     private static Result runBench(boolean platform, int threads, int durationSec,

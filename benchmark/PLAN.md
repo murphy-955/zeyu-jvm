@@ -48,7 +48,7 @@ Poller 线程（现有 EPollPoller 基础设施）:
 - [ ] 编写 `FileChannelCompensationBenchmark.java`（已实现于 `benchmark/phase0/`，类名保留）：10000 个虚拟线程并发文件读取
   - 注意 fd 上限（`ulimit -n` 调大，或减少并发文件数）
   - **必须固定缓存条件**：`drop_caches`，数据集必须 ≫ 物理内存（当前 64 × 768MB = 48GB > 31GB 内存），写入实验记录，保证可复现
-  - 数据集固定目录 `/tmp/fc-bench-dataset` 跨运行复用（已实现）；注意压测前避免刚写完大数据集的后台 writeback 污染读性能
+  - `start-jdk25.sh` 的数据集与输出固定写入 `~/.zeyu-jvm-tmp/` 跨运行复用；直接运行 Java 时默认数据集目录为 `/tmp/fc-bench-dataset`，可用 `FC_BENCH_DATASET_DIR` 覆盖；注意压测前避免刚写完大数据集的后台 writeback 污染读性能
 - [ ] 采集指标（已按饥饿现象修正）：
   - **carrier 数时间序列**（名称匹配 `ForkJoinPool-1-worker-` 的平台线程数轮询）——基线预期恒 ≈ 核数；**吞吐量与 P50/P99 延迟 ← 核心指标**（饥饿的直接体现）
   - `jdk.VirtualThreadPinned` 采集但预期为 0（仅作对照）
