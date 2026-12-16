@@ -70,16 +70,17 @@ Poller 线程（现有 EPollPoller 基础设施）:
 
 ### 1.1 新增 IoUring 系统调用封装
 目标：在 java.base 模块中提供 io_uring 的裸 syscall 封装（不依赖 liburing.so，方便容器部署）。
-- [ ] 新建 `src/java.base/linux/classes/sun/nio/ch/IoUring.java`（Linux 专用，注意平台目录）
+- [x] 新建 `src/java.base/linux/classes/sun/nio/ch/IoUring.java`（Linux 专用，注意平台目录）
   - `setup(int entries, int flags)` → 返回 ring 上下文句柄
   - `submit(...)` → `io_uring_enter`
   - `peekCqe(...)` → 非阻塞收割（直接读 CQ ring 内存，无 syscall）
   - `registerEventFd(...)` → `IORING_REGISTER_EVENTFD`
-- [ ] 新建 `src/java.base/unix/native/libnio/ch/IoUring.c`
+- [x] 新建 `src/java.base/unix/native/libnio/ch/IoUring.c`
   - 裸 `syscall(__NR_io_uring_setup / __NR_io_uring_enter / __NR_io_uring_register)`
   - 自行实现 SQ/CQ 的 mmap 布局（按 `io_uring_params` 的 offsets），工作量已在排期中留余量
   - 非 Linux 平台提供 stub 或条件编译，保证 macOS/Windows 构建不挂
-- [ ] 确认构建系统接入：检查 `make/modules/java.base/Lib.gmk` 中 libnio 的源码组织方式（native 一般按目录 glob，但需验证）
+- [x] 确认构建系统接入：检查 `make/modules/java.base/Lib.gmk` 中 libnio 的源码组织方式（native 一般按目录 glob，但需验证）
+- [x] 新增 `test/jdk/sun/nio/ch/IoUringTest.java`，验证 positional write、短读、CQE `user_data` 与 eventfd 通知
 
 ### 1.2 修改 FileChannelImpl 增加 io_uring 分支
 - [ ] 修改 `src/java.base/share/classes/sun/nio/ch/FileChannelImpl.java`
