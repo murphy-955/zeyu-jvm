@@ -12,7 +12,7 @@
 
 **核心设计文档**：`docs/PLAN.md`（完整设计与实施计划，分 Phase 0–6，含验收标准）。任何涉及本课题的改动都应先对照该文档确认所处阶段与已确定的技术决策（如 per-carrier ring、eventfd + 复用现有 Poller、裸 syscall 不依赖 liburing、Linux-only + 透明回退）。
 
-**当前状态**：Phase 0 进行中。编译环境未配好（`build/linux-x86_64-server-release` 不完整，无 `java` 可执行文件）；基线 benchmark 已实现于 `benchmark/phase0/`（数据集 `/tmp/fc-bench-dataset` 跨运行复用），初步基线数据已测得（见上方背景，待重跑干净数据存档）。课题代码尚未开始实现。仓库中没有 `pyproject.toml` / `package.json` / `Cargo.toml` 等文件——这是 OpenJDK 源码树，构建系统为 **autoconf + GNU Make**。
+**当前状态**：Phase 0 进行中。release exploded image 已编译完成（`build/linux-x86_64-server-release/jdk/bin/java` 可执行）；基线 benchmark 已实现于 `benchmark/phase0/`，`start-jdk25.sh` 的数据集与输出在 `~/.zeyu-jvm-tmp/` 跨运行复用，初步基线数据已测得（见上方背景，待重跑干净数据存档）。课题代码尚未开始实现。仓库中没有 `pyproject.toml` / `package.json` / `Cargo.toml` 等文件——这是 OpenJDK 源码树，构建系统为 **autoconf + GNU Make**。
 
 ### Git 分支与远程
 
@@ -65,7 +65,7 @@ make jdk             # 只重编 JDK 类库
 
 - OS：Linux x86_64，内核 **7.0.0**（io_uring 完全可用，满足 PLAN 中 ≥ 5.10 的要求）。
 - GCC 13.3.0；Boot JDK：`/usr/lib/jvm/java-25-openjdk-amd64`（OpenJDK 25.0.3）。
-- 现有构建目录 `build/linux-x86_64-server-release/`（release、JVM_VARIANTS=server）**构建不完整**：有 `jdk/` 但无 `images/`，尚无 `java` 可执行文件。
+- 现有构建目录 `build/linux-x86_64-server-release/`（release、JVM_VARIANTS=server）的 exploded image 已完成：`jdk/bin/java` 可用（25.0.4-internal）；`images/` 尚未生成。
 - `jtreg` 不在 PATH 中，运行 jtreg 测试前需安装/下载（`make test` 可通过 `--with-jtreg=` 指定）。
 
 ## 4. 代码风格与提交规范
@@ -97,7 +97,7 @@ OpenJDK 测试体系：
 课题特定的验收要求（PLAN.md）：
 
 - **`test/jdk/java/nio/channels/FileChannel/` 全部 jtreg 必须通过**，从 Phase 2 起每个 Phase 滚动执行；使用 fastdebug 构建以利用 assert 早期发现 race。
-- 基线 benchmark：`benchmark/phase0/FileChannelCompensationBenchmark.java`（10000 虚拟线程并发文件读；数据集 64×768MB=48GB ≫ 31GB 内存，固定目录 `/tmp/fc-bench-dataset` 跨运行复用）；**验收标准：io_uring 路径下 carrier 数 ≈ 核数不随并发增长（回归保护），吞吐/P99 相比基线数量级改善（达到磁盘真实 IOPS 量级）**——旧标准"补偿载体数降为 0"已作废（JDK 25 基线本就不补偿）。
+- 基线 benchmark：`benchmark/phase0/FileChannelCompensationBenchmark.java`（10000 虚拟线程并发文件读；数据集 64×768MB=48GB ≫ 31GB 内存）；`start-jdk25.sh` 的数据集与输出固定写入 `~/.zeyu-jvm-tmp/` 跨运行复用，直接运行 Java 时默认数据集目录仍为 `/tmp/fc-bench-dataset`；**验收标准：io_uring 路径下 carrier 数 ≈ 核数不随并发增长（回归保护），吞吐/P99 相比基线数量级改善（达到磁盘真实 IOPS 量级）**——旧标准"补偿载体数降为 0"已作废（JDK 25 基线本就不补偿）。
 - 中断 / 异步 close / 短读写语义需与现有 FileChannel 行为对照测试。
 - 非 Linux 平台构建不得破坏（macOS/Windows 配置需能编译通过）。
 
