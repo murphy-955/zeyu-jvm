@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -97,6 +97,13 @@ final class IoUring {
     static native int submit(long ring, int fd, int opcode, int sqeFlags,
                              long bufferAddress, int length, long offset,
                              long userData);
+
+    /**
+     * Submits any SQEs left in the submission queue.
+     *
+     * @return the non-negative io_uring_enter result, or a negative errno value
+     */
+    static native int flush(long ring);
 
     /**
      * Copies up to userData.length completions from the completion queue

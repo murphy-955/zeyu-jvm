@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -27,7 +27,9 @@
  * @test
  * @summary Tests FileChannel read and write through io_uring on virtual threads
  * @requires os.family == "linux"
+ * @modules java.base/sun.nio.ch
  * @library /test/lib
+ * @build jtreg.SkippedException
  * @compile --add-reads java.base=ALL-UNNAMED --patch-module java.base=${test.src} FileChannelIoUringTest.java
  * @run main/othervm/timeout=60 --add-reads java.base=ALL-UNNAMED --patch-module java.base=${test.class.path} sun.nio.ch.FileChannelIoUringTest
  * @run main/othervm/timeout=60 -Djdk.nio.file.ioUring=false --add-reads java.base=ALL-UNNAMED --patch-module java.base=${test.class.path} sun.nio.ch.FileChannelIoUringTest disabled

@@ -95,10 +95,10 @@ Poller 线程（现有 EPollPoller 基础设施）:
   - `read(dst)`（维护 channel position）→ 需单独处理 fd 偏移语义（offset = -1 使用当前文件位置），计划中单列任务
 - [x] 注意：被替换的 buffered 路径现状是**无补偿硬阻塞**（`Blocker.begin(direct)` 对非 direct 通道为 no-op，见 §0 事实 1）；O_DIRECT / O_SYNC 通道仍依赖补偿，io_uring 路径同样可覆盖
 - [x] 短读/短写：io_uring 可能返回部分字节，Java 层必须有循环补齐逻辑，与现有 `readInternal` 循环语义对齐
-- 实现说明：新增 `IoUringDispatcher`，复用 `IOUtil` 的 direct/heap buffer 与对齐处理；ring 通过 `TerminatingThreadLocal` 绑定 carrier 并随其终止释放。当前每个 carrier 同时只提交一个操作并同步轮询 CQ，短操作在 dispatcher 内累计；Phase 2 再由 eventfd + pending ops + park/unpark 替换等待路径。`IoUring.isSupported()` 使用实际 `setup` 探测，并支持 `jdk.nio.file.ioUring=false` 回退。
-- 验证：`make exploded-image` 通过；`FileChannelIoUringTest`（含禁用回退）与原 `IoUringTest` 使用构建产物手工编译运行通过。当前环境未配置 jtreg，正式 jtreg 命令仍需在配置 `--with-jtreg` 后执行。
+- 实现说明：新增 `IoUringDispatcher`，复用 `IOUtil` 的 direct/heap buffer 与对齐处理；ring 通过 `TerminatingThreadLocal` 绑定 carrier 并随其终止释放。FileChannel 每次调用仍同步等待 CQ，短操作在 dispatcher 内累计；`IoUringQueue` 已支持多个 pending operation 与 opId 映射，Phase 2 再由 eventfd + Poller + park/unpark 替换等待路径。`IoUring.isSupported()` 使用实际 `setup` 探测，并支持 `jdk.nio.file.ioUring=false` 回退。
+- 验证：`make exploded-image` 通过；`FileChannelIoUringTest`（含禁用回退）与原 `IoUringTest` 均已通过 jtreg。
 
-### 1.3 ring 粒度决策（已确定：per-carrier ring）
+### 1.3 ring 粒度决策（已完成：per-carrier ring）
 三选项对比：
 | 方案 | 优点 | 缺点 |
 |---|---|---|
@@ -106,8 +106,10 @@ Poller 线程（现有 EPollPoller 基础设施）:
 | **per-carrier ring（ThreadLocal）** | 无竞争；carrier 即提交上下文，unpark 后顺手收割自己的 CQ | ring 数 = carrier 数，内存略增 |
 | SQPOLL 内核轮询 | 提交无 syscall | 容器内常因权限失败（见 Phase 5 两级回退） |
 
-- [ ] 实现 `sun.nio.ch.IoUringQueue`：per-carrier ring 管理 + SQ 满时的背压处理（同步 enter 或溢出队列）
-- [ ] CQ 收割与 opId（user_data）→ pending op 的映射
+- [x] 实现 `sun.nio.ch.IoUringQueue`：per-carrier ring 管理 + SQ 满时的背压处理（同步 enter 或溢出队列）
+- [x] CQ 收割与 opId（user_data）→ pending op 的映射
+- 实现说明：每个 carrier 默认持有 32-entry ring；in-flight 操作数达到 ring 容量时同步轮询并收割 CQ，native SQ 返回 `EBUSY` 时通过 `flush` 再次 `io_uring_enter`。每个操作使用唯一正数 opId，`HashMap` 保存未完成操作与已完成但尚未消费的结果，因此可以按任意顺序等待完成。当前等待仍为主动轮询，Phase 2 才切换为 park/unpark。
+- 验证：`IoUringQueueTest` 使用 2-entry ring 提交 16 个不同长度的 positional write/read，反向消费 CQE 并校验 opId、结果和数据；同时验证相同 carrier 复用 ring、不同 carrier 使用不同 ring。`make exploded-image` 通过；`IoUringTest`、`IoUringQueueTest`、`FileChannelIoUringTest`（含禁用回退）使用 `jtreg -jdk:build/linux-x86_64-server-release/jdk` 运行，结果为 3/3 通过。
 
 ### 1.4 缓冲区生命周期（关键风险点）
 SQE 提交到 CQE 收割之间，内核直接读写用户缓冲区：

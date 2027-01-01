@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -280,6 +280,31 @@ Java_sun_nio_ch_IoUring_submit(JNIEnv *env, jclass clazz, jlong handle,
         enter_flags |= IORING_ENTER_SQ_WAKEUP;
     }
     pending = tail + 1 - head;
+    result = (int)syscall(__NR_io_uring_enter, ring->fd, pending, 0,
+                          enter_flags, NULL, 0);
+    return (result < 0) ? -errno : result;
+}
+
+JNIEXPORT jint JNICALL
+Java_sun_nio_ch_IoUring_flush(JNIEnv *env, jclass clazz, jlong handle)
+{
+    struct io_uring *ring = ring_from_handle(env, handle);
+    __u32 head;
+    __u32 tail;
+    __u32 pending;
+    unsigned int enter_flags = 0;
+    int result;
+
+    if (ring == NULL) {
+        return 0;
+    }
+    head = __atomic_load_n(ring->sq_head, __ATOMIC_ACQUIRE);
+    tail = *ring->sq_tail;
+    pending = tail - head;
+    if ((__atomic_load_n(ring->sq_flags, __ATOMIC_ACQUIRE) &
+         IORING_SQ_NEED_WAKEUP) != 0) {
+        enter_flags |= IORING_ENTER_SQ_WAKEUP;
+    }
     result = (int)syscall(__NR_io_uring_enter, ring->fd, pending, 0,
                           enter_flags, NULL, 0);
     return (result < 0) ? -errno : result;
