@@ -70,7 +70,7 @@ Poller 线程（现有 EPollPoller 基础设施）:
 
 ### 1.1 新增 IoUring 系统调用封装
 目标：在 java.base 模块中提供 io_uring 的裸 syscall 封装（不依赖 liburing.so，方便容器部署）。
-- [x] 新建 `src/java.base/linux/classes/sun/nio/ch/IoUring.java`（Linux 专用，注意平台目录）
+- [x] 新建 `src/java.base/share/classes/sun/nio/ch/IoUring.java`（共享声明供 `FileChannelImpl` 跨平台编译，native 实现仍仅 Linux 生效）
   - `setup(int entries, int flags)` → 返回 ring 上下文句柄
   - `submit(...)` → `io_uring_enter`
   - `peekCqe(...)` → 非阻塞收割（直接读 CQ ring 内存，无 syscall）
@@ -82,19 +82,21 @@ Poller 线程（现有 EPollPoller 基础设施）:
 - [x] 确认构建系统接入：检查 `make/modules/java.base/Lib.gmk` 中 libnio 的源码组织方式（native 一般按目录 glob，但需验证）
 - [x] 新增 `test/jdk/sun/nio/ch/IoUringTest.java`，验证 positional write、短读、CQE `user_data` 与 eventfd 通知
 
-### 1.2 修改 FileChannelImpl 增加 io_uring 分支
-- [ ] 修改 `src/java.base/share/classes/sun/nio/ch/FileChannelImpl.java`
+### 1.2 修改 FileChannelImpl 增加 io_uring 分支（已完成）
+- [x] 修改 `src/java.base/share/classes/sun/nio/ch/FileChannelImpl.java`
   ```java
   if (Thread.currentThread().isVirtual() && IoUring.isSupported()) {
       // 走 io_uring 异步路径
   }
   // 平台线程保持原有 Blocker.begin() 阻塞路径，零退化
   ```
-- [ ] 区分两类 read 语义：
+- [x] 区分两类 read 语义：
   - `read(dst, position)`（positional）→ `IORING_OP_READ` + offset，等价 pread，天然避免共享文件指针竞态
   - `read(dst)`（维护 channel position）→ 需单独处理 fd 偏移语义（offset = -1 使用当前文件位置），计划中单列任务
-- [ ] 注意：被替换的 buffered 路径现状是**无补偿硬阻塞**（`Blocker.begin(direct)` 对非 direct 通道为 no-op，见 §0 事实 1）；O_DIRECT / O_SYNC 通道仍依赖补偿，io_uring 路径同样可覆盖
-- [ ] 短读/短写：io_uring 可能返回部分字节，Java 层必须有循环补齐逻辑，与现有 `readInternal` 循环语义对齐
+- [x] 注意：被替换的 buffered 路径现状是**无补偿硬阻塞**（`Blocker.begin(direct)` 对非 direct 通道为 no-op，见 §0 事实 1）；O_DIRECT / O_SYNC 通道仍依赖补偿，io_uring 路径同样可覆盖
+- [x] 短读/短写：io_uring 可能返回部分字节，Java 层必须有循环补齐逻辑，与现有 `readInternal` 循环语义对齐
+- 实现说明：新增 `IoUringDispatcher`，复用 `IOUtil` 的 direct/heap buffer 与对齐处理；ring 通过 `TerminatingThreadLocal` 绑定 carrier 并随其终止释放。当前每个 carrier 同时只提交一个操作并同步轮询 CQ，短操作在 dispatcher 内累计；Phase 2 再由 eventfd + pending ops + park/unpark 替换等待路径。`IoUring.isSupported()` 使用实际 `setup` 探测，并支持 `jdk.nio.file.ioUring=false` 回退。
+- 验证：`make exploded-image` 通过；`FileChannelIoUringTest`（含禁用回退）与原 `IoUringTest` 使用构建产物手工编译运行通过。当前环境未配置 jtreg，正式 jtreg 命令仍需在配置 `--with-jtreg` 后执行。
 
 ### 1.3 ring 粒度决策（已确定：per-carrier ring）
 三选项对比：

@@ -27,6 +27,8 @@ package sun.nio.ch;
 
 import java.io.IOException;
 
+import jdk.internal.util.OperatingSystem;
+
 /**
  * Provides access to the Linux io_uring facility.
  *
@@ -46,6 +48,36 @@ final class IoUring {
 
     static {
         IOUtil.load();
+    }
+
+    static boolean isSupported() {
+        return SupportedHolder.SUPPORTED;
+    }
+
+    private static final class SupportedHolder {
+        private static final boolean SUPPORTED = probe();
+
+        private static boolean probe() {
+            if (!OperatingSystem.isLinux() ||
+                !Boolean.parseBoolean(System.getProperty("jdk.nio.file.ioUring", "true"))) {
+                return false;
+            }
+
+            long ring = 0;
+            try {
+                ring = setup(2, 0);
+                return true;
+            } catch (IOException | UnsatisfiedLinkError e) {
+                return false;
+            } finally {
+                if (ring != 0) {
+                    try {
+                        close(ring);
+                    } catch (IOException ignore) {
+                    }
+                }
+            }
+        }
     }
 
     /**

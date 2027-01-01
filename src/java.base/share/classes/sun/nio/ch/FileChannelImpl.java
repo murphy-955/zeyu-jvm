@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2000, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -73,6 +73,12 @@ public class FileChannelImpl
 
     // Used to make native read and write calls
     private static final FileDispatcher nd = new FileDispatcherImpl();
+
+    private static NativeDispatcher dispatcher() {
+        if (Thread.currentThread().isVirtual() && IoUring.isSupported())
+            return IoUringDispatcher.INSTANCE;
+        return nd;
+    }
 
     // Flag set by jdk.internal.event.JFRTracing to indicate if
     // file reads and writes should be traced by JFR.
@@ -248,7 +254,7 @@ public class FileChannelImpl
                 do {
                     boolean attempted = Blocker.begin(direct);
                     try {
-                        n = IOUtil.read(fd, dst, -1, direct, alignment, nd);
+                        n = IOUtil.read(fd, dst, -1, direct, alignment, dispatcher());
                     } finally {
                         Blocker.end(attempted);
                     }
@@ -352,7 +358,7 @@ public class FileChannelImpl
                 do {
                     boolean attempted = Blocker.begin(sync || direct);
                     try {
-                        n = IOUtil.write(fd, src, -1, direct, alignment, nd);
+                        n = IOUtil.write(fd, src, -1, direct, alignment, dispatcher());
                     } finally {
                         Blocker.end(attempted);
                     }
@@ -1195,7 +1201,7 @@ public class FileChannelImpl
             do {
                 boolean attempted = Blocker.begin(direct);
                 try {
-                    n = IOUtil.read(fd, dst, position, direct, alignment, nd);
+                    n = IOUtil.read(fd, dst, position, direct, alignment, dispatcher());
                 } finally {
                     Blocker.end(attempted);
                 }
@@ -1258,7 +1264,7 @@ public class FileChannelImpl
             do {
                 boolean attempted = Blocker.begin(sync || direct);
                 try {
-                    n = IOUtil.write(fd, src, position, direct, alignment, nd);
+                    n = IOUtil.write(fd, src, position, direct, alignment, dispatcher());
                 } finally {
                     Blocker.end(attempted);
                 }
