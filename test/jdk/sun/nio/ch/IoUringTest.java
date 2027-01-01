@@ -49,10 +49,13 @@ public class IoUringTest {
     private static final long WRITE_ID = 0x123456789abcdef0L;
     private static final long READ_ID = 0x0fedcba987654321L;
     private static final long TIMEOUT_NANOS = 10_000_000_000L;
+    private static final long LARGE_FILE_OFFSET = (long)Integer.MAX_VALUE + 37;
 
     record Completion(long userData, int result) { }
 
     public static void main(String[] args) throws Exception {
+        assertTrue(!Thread.currentThread().isVirtual(),
+                   "CQ polling uses a platform thread");
         long ring;
         try {
             ring = IoUring.setup(8, 0);
@@ -70,6 +73,7 @@ public class IoUringTest {
             EventFD eventFd = new EventFD();
             try {
                 testReadWrite(ring, file, eventFd);
+                testLargeFile(ring, file, eventFd);
             } finally {
                 IoUring.close(ring);
                 eventFd.close();
@@ -109,6 +113,43 @@ public class IoUringTest {
         byte[] actual = new byte[expected.length];
         readBuffer.get(actual);
         assertTrue(Arrays.equals(actual, expected), "read data");
+    }
+
+    private static void testLargeFile(long ring, RandomAccessFile file,
+                                      EventFD eventFd) throws Exception {
+        byte[] expected = new byte[4096];
+        for (int i = 0; i < expected.length; i++) {
+            expected[i] = (byte)(i * 31 + 11);
+        }
+        ByteBuffer writeBuffer = ByteBuffer.allocateDirect(expected.length);
+        writeBuffer.put(expected).flip();
+        int fd = IOUtil.fdVal(file.getFD());
+        long initialPosition = file.getFilePointer();
+
+        submit(ring, fd, IoUring.OP_WRITE, writeBuffer, expected.length,
+               LARGE_FILE_OFFSET, WRITE_ID);
+        Completion write = awaitCompletion(ring);
+        assertEquals(write.userData(), WRITE_ID, "large-file write user_data");
+        assertEquals(write.result(), expected.length, "large-file write result");
+        eventFd.reset();
+        assertEquals(file.getFilePointer(), initialPosition,
+                     "large-file positional write offset");
+        assertEquals(file.length(), LARGE_FILE_OFFSET + expected.length,
+                     "large-file size");
+
+        ByteBuffer readBuffer = ByteBuffer.allocateDirect(expected.length);
+        submit(ring, fd, IoUring.OP_READ, readBuffer, expected.length,
+               LARGE_FILE_OFFSET, READ_ID);
+        Completion read = awaitCompletion(ring);
+        assertEquals(read.userData(), READ_ID, "large-file read user_data");
+        assertEquals(read.result(), expected.length, "large-file read result");
+        eventFd.reset();
+        assertEquals(file.getFilePointer(), initialPosition,
+                     "large-file positional read offset");
+
+        byte[] actual = new byte[expected.length];
+        readBuffer.get(actual);
+        assertTrue(Arrays.equals(actual, expected), "large-file read data");
     }
 
     private static void submit(long ring, int fd, int opcode, ByteBuffer buffer,

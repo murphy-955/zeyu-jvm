@@ -27,7 +27,9 @@ package sun.nio.ch;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
 import java.util.HashMap;
+import java.util.Objects;
 
 import jdk.internal.misc.TerminatingThreadLocal;
 
@@ -98,10 +100,11 @@ final class IoUringQueue {
      * @return a positive operation ID, or a negative errno value if submission
      *         failed before the operation was queued
      */
-    long submit(int fd, int opcode, long address, int len, long position)
-        throws IOException
+    long submit(int fd, int opcode, ByteBuffer buffer, long address, int len,
+                long position) throws IOException
     {
         ensureOpen();
+        Objects.requireNonNull(buffer, "buffer");
         while (inFlight >= ringSize) {
             if (reapCompletions() == 0) {
                 Thread.onSpinWait();
@@ -109,7 +112,7 @@ final class IoUringQueue {
         }
 
         long opId = allocateOpId();
-        pendingOps.put(opId, new PendingOp());
+        pendingOps.put(opId, new PendingOp(Thread.currentThread(), buffer));
         int submitted;
         try {
             submitted = submitToRing(fd, opcode, address, len, position, opId);
@@ -218,7 +221,15 @@ final class IoUringQueue {
     }
 
     private static final class PendingOp {
+        // Keep both objects strongly reachable until the CQE has been consumed.
+        private final Thread thread;
+        private final ByteBuffer buffer;
         private int result;
         private boolean completed;
+
+        PendingOp(Thread thread, ByteBuffer buffer) {
+            this.thread = thread;
+            this.buffer = buffer;
+        }
     }
 }

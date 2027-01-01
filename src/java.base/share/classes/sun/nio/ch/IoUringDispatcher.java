@@ -27,9 +27,11 @@ package sun.nio.ch;
 
 import java.io.FileDescriptor;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 
 /**
  * A dispatcher for single-buffer file I/O using one ring per carrier thread.
+ * The buffer-aware overloads retain each buffer until its CQE is consumed.
  */
 final class IoUringDispatcher extends NativeDispatcher {
     static final IoUringDispatcher INSTANCE = new IoUringDispatcher();
@@ -41,38 +43,66 @@ final class IoUringDispatcher extends NativeDispatcher {
 
     @Override
     int read(FileDescriptor fd, long address, int len) throws IOException {
-        return io(fd, IoUring.OP_READ, address, len, -1);
+        throw new IOException("Operation Unsupported");
+    }
+
+    @Override
+    int read(FileDescriptor fd, ByteBuffer buffer, long address, int len)
+        throws IOException
+    {
+        return io(fd, IoUring.OP_READ, buffer, address, len, -1);
     }
 
     @Override
     int pread(FileDescriptor fd, long address, int len, long position)
         throws IOException
     {
-        return io(fd, IoUring.OP_READ, address, len, position);
+        throw new IOException("Operation Unsupported");
+    }
+
+    @Override
+    int pread(FileDescriptor fd, ByteBuffer buffer, long address, int len,
+              long position) throws IOException
+    {
+        return io(fd, IoUring.OP_READ, buffer, address, len, position);
     }
 
     @Override
     int write(FileDescriptor fd, long address, int len) throws IOException {
-        return io(fd, IoUring.OP_WRITE, address, len, -1);
+        throw new IOException("Operation Unsupported");
+    }
+
+    @Override
+    int write(FileDescriptor fd, ByteBuffer buffer, long address, int len)
+        throws IOException
+    {
+        return io(fd, IoUring.OP_WRITE, buffer, address, len, -1);
     }
 
     @Override
     int pwrite(FileDescriptor fd, long address, int len, long position)
         throws IOException
     {
-        return io(fd, IoUring.OP_WRITE, address, len, position);
+        throw new IOException("Operation Unsupported");
     }
 
-    private static int io(FileDescriptor fd, int opcode, long address, int len,
-                          long position) throws IOException
+    @Override
+    int pwrite(FileDescriptor fd, ByteBuffer buffer, long address, int len,
+               long position) throws IOException
+    {
+        return io(fd, IoUring.OP_WRITE, buffer, address, len, position);
+    }
+
+    private static int io(FileDescriptor fd, int opcode, ByteBuffer buffer,
+                          long address, int len, long position) throws IOException
     {
         IoUringQueue queue = IoUringQueue.current();
         boolean reading = opcode == IoUring.OP_READ;
         int total = 0;
         while (total < len) {
             long offset = position == -1 ? -1 : position + total;
-            long opId = queue.submit(IOUtil.fdVal(fd), opcode, address + total,
-                                     len - total, offset);
+            long opId = queue.submit(IOUtil.fdVal(fd), opcode, buffer,
+                                     address + total, len - total, offset);
             if (opId < 0) {
                 return failure((int)-opId, total, reading);
             }

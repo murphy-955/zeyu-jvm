@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -27,6 +27,7 @@ package sun.nio.ch;
 
 import java.io.FileDescriptor;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import jdk.internal.access.JavaIOFileDescriptorAccess;
 import jdk.internal.access.SharedSecrets;
 
@@ -40,6 +41,12 @@ abstract class NativeDispatcher {
 
     abstract int read(FileDescriptor fd, long address, int len)
         throws IOException;
+
+    int read(FileDescriptor fd, ByteBuffer buffer, long address, int len)
+        throws IOException
+    {
+        return read(fd, address, len);
+    }
 
     /**
      * Returns {@code true} if pread/pwrite needs to be synchronized with
@@ -55,16 +62,34 @@ abstract class NativeDispatcher {
         throw new IOException("Operation Unsupported");
     }
 
+    int pread(FileDescriptor fd, ByteBuffer buffer, long address, int len,
+              long position) throws IOException
+    {
+        return pread(fd, address, len, position);
+    }
+
     abstract long readv(FileDescriptor fd, long address, int len)
         throws IOException;
 
     abstract int write(FileDescriptor fd, long address, int len)
         throws IOException;
 
+    int write(FileDescriptor fd, ByteBuffer buffer, long address, int len)
+        throws IOException
+    {
+        return write(fd, address, len);
+    }
+
     int pwrite(FileDescriptor fd, long address, int len, long position)
         throws IOException
     {
         throw new IOException("Operation Unsupported");
+    }
+
+    int pwrite(FileDescriptor fd, ByteBuffer buffer, long address, int len,
+               long position) throws IOException
+    {
+        return pwrite(fd, address, len, position);
     }
 
     abstract long writev(FileDescriptor fd, long address, int len)

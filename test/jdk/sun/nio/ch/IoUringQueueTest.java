@@ -29,7 +29,7 @@
  * @requires os.family == "linux"
  * @modules java.base/sun.nio.ch
  * @library /test/lib
- * @build jtreg.SkippedException
+ * @build jtreg.SkippedException jdk.test.lib.util.ForceGC
  * @compile --add-reads java.base=ALL-UNNAMED --patch-module java.base=${test.src} IoUringQueueTest.java
  * @run main/othervm/timeout=60 --add-reads java.base=ALL-UNNAMED --patch-module java.base=${test.class.path} sun.nio.ch.IoUringQueueTest
  */
@@ -38,6 +38,7 @@ package sun.nio.ch;
 
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -46,6 +47,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
+import jdk.test.lib.util.ForceGC;
 import jtreg.SkippedException;
 
 public class IoUringQueueTest {
@@ -70,6 +72,7 @@ public class IoUringQueueTest {
         try (RandomAccessFile file = new RandomAccessFile(path.toFile(), "rw")) {
             try {
                 testBackpressureAndCompletionMapping(queue, file, path);
+                testPendingOperationLifetime(queue, file);
             } finally {
                 queue.close();
             }
@@ -132,12 +135,56 @@ public class IoUringQueueTest {
         throws IOException
     {
         long address = ((DirectBuffer)buffer).address();
-        long opId = queue.submit(fd, opcode, address, length, offset);
+        long opId = queue.submit(fd, opcode, buffer, address, length, offset);
         if (opId < 0) {
             throw new IOException("io_uring submission failed with errno " + -opId);
         }
         return opId;
     }
+
+    private static void testPendingOperationLifetime(IoUringQueue queue,
+                                                      RandomAccessFile file)
+        throws Exception
+    {
+        PendingReferences refs = submitOnNewThread(queue, IOUtil.fdVal(file.getFD()));
+        ForceGC.waitFor(() -> refs.thread().get() == null, 500);
+        assertTrue(refs.thread().get() != null,
+                   "pending operation retains its submitting thread");
+        ForceGC.waitFor(() -> refs.buffer().get() == null, 500);
+        assertTrue(refs.buffer().get() != null,
+                   "pending operation retains its direct buffer");
+        assertEquals(queue.awaitCompletion(refs.opId()), 32,
+                     "lifetime test write completion");
+    }
+
+    private static PendingReferences submitOnNewThread(IoUringQueue queue, int fd)
+        throws Exception
+    {
+        AtomicReference<Long> opId = new AtomicReference<>();
+        AtomicReference<WeakReference<ByteBuffer>> bufferRef = new AtomicReference<>();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread thread = new Thread(() -> {
+            try {
+                ByteBuffer buffer = ByteBuffer.allocateDirect(32);
+                buffer.put(data(32, 23)).flip();
+                opId.set(submit(queue, fd, IoUring.OP_WRITE, buffer, 32, 4096));
+                bufferRef.set(new WeakReference<>(buffer));
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        });
+        thread.start();
+        thread.join();
+        if (failure.get() != null) {
+            throw new AssertionError("Pending operation lifetime test failed",
+                                     failure.get());
+        }
+        return new PendingReferences(opId.get(), new WeakReference<>(thread),
+                                     bufferRef.get());
+    }
+
+    record PendingReferences(long opId, WeakReference<Thread> thread,
+                             WeakReference<ByteBuffer> buffer) { }
 
     private static void testPerCarrierQueues() throws Exception {
         IoUringQueue first = queueOnNewThread();

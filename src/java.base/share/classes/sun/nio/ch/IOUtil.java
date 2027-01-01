@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2000, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2000, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -132,9 +132,9 @@ public final class IOUtil {
         acquireScope(bb, async);
         try {
             if (position != -1) {
-                written = nd.pwrite(fd, bufferAddress(bb) + pos, rem, position);
+                written = nd.pwrite(fd, bb, bufferAddress(bb) + pos, rem, position);
             } else {
-                written = nd.write(fd, bufferAddress(bb) + pos, rem);
+                written = nd.write(fd, bb, bufferAddress(bb) + pos, rem);
             }
         } finally {
             releaseScope(bb);
@@ -336,9 +336,9 @@ public final class IOUtil {
         acquireScope(bb, async);
         try {
             if (position != -1) {
-                n = nd.pread(fd, bufferAddress(bb) + pos, rem, position);
+                n = nd.pread(fd, bb, bufferAddress(bb) + pos, rem, position);
             } else {
-                n = nd.read(fd, bufferAddress(bb) + pos, rem);
+                n = nd.read(fd, bb, bufferAddress(bb) + pos, rem);
             }
         } finally {
             releaseScope(bb);

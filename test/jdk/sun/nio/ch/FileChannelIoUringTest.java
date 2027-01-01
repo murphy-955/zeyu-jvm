@@ -53,6 +53,7 @@ import jtreg.SkippedException;
 
 public class FileChannelIoUringTest {
     private static final int INITIAL_SIZE = 8192;
+    private static final long LARGE_FILE_OFFSET = (long)Integer.MAX_VALUE + 37;
 
     public static void main(String[] args) throws Exception {
         if (args.length == 1 && args[0].equals("disabled")) {
@@ -77,6 +78,7 @@ public class FileChannelIoUringTest {
             testPositionalWrite(channel, path);
             testSequentialWrite(channel, path);
             testLargeReadWrite(channel);
+            testLargeFileOffset(channel);
         } finally {
             Files.deleteIfExists(path);
         }
@@ -165,6 +167,26 @@ public class FileChannelIoUringTest {
         byte[] actual = new byte[n];
         buffer.get(actual);
         assertTrue(Arrays.equals(actual, expected), "large read data");
+    }
+
+    private static void testLargeFileOffset(FileChannel channel) throws Exception {
+        byte[] expected = data(4096, 37);
+        channel.position(19);
+        int n = virtual(() -> channel.write(ByteBuffer.wrap(expected),
+                                            LARGE_FILE_OFFSET));
+        assertEquals(n, expected.length, "large-file positional write");
+        assertEquals(channel.position(), 19, "large-file write channel position");
+        assertEquals(channel.size(), LARGE_FILE_OFFSET + expected.length,
+                     "large-file size");
+
+        ByteBuffer buffer = ByteBuffer.allocateDirect(expected.length);
+        n = virtual(() -> channel.read(buffer, LARGE_FILE_OFFSET));
+        assertEquals(n, expected.length, "large-file positional read");
+        assertEquals(channel.position(), 19, "large-file read channel position");
+        buffer.flip();
+        byte[] actual = new byte[n];
+        buffer.get(actual);
+        assertTrue(Arrays.equals(actual, expected), "large-file read data");
     }
 
     private static void testConcurrentReads(FileChannel channel, byte[] expected)
